@@ -35,6 +35,8 @@ struct rule_key
 {
     __u32 address;
     __u16 port;
+    __u8 is_destination;
+    __u8 padding;
 };
 
 struct rule_value
@@ -98,20 +100,48 @@ static __always_inline int check_rate_limit(
         avg_packets_per_sec = (new_total_packets * NANOS_PER_SEC * 1000000) / new_total_time;
     }
 
-    struct rule_key rule_key_full = {
+    // Check source-based rules
+    struct rule_key rule_key_src_full = {
         .address = key->source_address,
-        .port = key->source_port
+        .port = key->source_port,
+        .is_destination = 0,
+        .padding = 0
     };
 
-    struct rule_key rule_key_host = {
+    struct rule_key rule_key_src_host = {
         .address = key->source_address,
-        .port = 0
+        .port = 0,
+        .is_destination = 0,
+        .padding = 0
     };
 
-    struct rule_value *rule = bpf_map_lookup_elem(&rules, &rule_key_full);
+    // Check destination-based rules
+    struct rule_key rule_key_dst_full = {
+        .address = key->destination_address,
+        .port = key->destination_port,
+        .is_destination = 1,
+        .padding = 0
+    };
+
+    struct rule_key rule_key_dst_host = {
+        .address = key->destination_address,
+        .port = 0,
+        .is_destination = 1,
+        .padding = 0
+    };
+
+    struct rule_value *rule = bpf_map_lookup_elem(&rules, &rule_key_src_full);
     if (!rule)
     {
-        rule = bpf_map_lookup_elem(&rules, &rule_key_host);
+        rule = bpf_map_lookup_elem(&rules, &rule_key_src_host);
+    }
+    if (!rule)
+    {
+        rule = bpf_map_lookup_elem(&rules, &rule_key_dst_full);
+    }
+    if (!rule)
+    {
+        rule = bpf_map_lookup_elem(&rules, &rule_key_dst_host);
     }
 
     int should_drop = 0;
@@ -180,6 +210,11 @@ int ratelimit(struct xdp_md *context)
         return XDP_PASS;
     }
 
+    if (bpf_ntohs(tcp_header->dest) == 22)
+    {
+        return XDP_PASS;
+    }
+
     struct flow_key key = {
         .source_address = ip_header->saddr,
         .source_port = tcp_header->source,
@@ -193,12 +228,9 @@ int ratelimit(struct xdp_md *context)
 
     int should_drop = check_rate_limit(&key, current_time, event);
 
-    if (event)
+    if (event && !should_drop)
     {
-        if (!should_drop)
-        {
-            bpf_ringbuf_discard(event, 0);
-        }
+        bpf_ringbuf_discard(event, 0);
     }
 
     if (should_drop)

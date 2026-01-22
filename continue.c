@@ -29,6 +29,8 @@ struct rule_key
 {
     uint32_t address;
     uint16_t port;
+    uint8_t is_destination;  // 0 = source, 1 = destination
+    uint8_t padding;
 };
 
 struct rule_value
@@ -91,40 +93,51 @@ void print_usage(const char *prog_name)
 {
     printf("Usage: %s <interface> <rule1> [rule2] [rule3] ...\n\n", prog_name);
     printf("Rule formats:\n");
-    printf("  <ip_address>:<rate>              - Rate limit all traffic from IP\n");
-    printf("  <ip_address>:<port>:<rate>       - Rate limit traffic from IP:port\n\n");
+    printf("  <ip_address>:<rate>              - Rate limit traffic FROM this IP (source)\n");
+    printf("  <ip_address>:<port>:<rate>       - Rate limit traffic FROM this IP:port\n");
+    printf("  dst:<ip_address>:<rate>          - Rate limit traffic TO this IP (destination)\n");
+    printf("  dst:<ip_address>:<port>:<rate>   - Rate limit traffic TO this IP:port\n\n");
     printf("Rate can be integer or decimal (e.g., 1000, 100.5, 0.5)\n\n");
     printf("Examples:\n");
     printf("  %s eth0 192.168.1.100:1000\n", prog_name);
-    printf("    Rate limit 192.168.1.100 to 1000 packets/sec\n\n");
-    printf("  %s eth0 192.168.1.100:8080:500.5\n", prog_name);
-    printf("    Rate limit 192.168.1.100:8080 to 500.5 packets/sec\n\n");
+    printf("    Rate limit traffic FROM 192.168.1.100 to 1000 packets/sec\n\n");
+    printf("  %s eth0 dst:45.77.126.18:100\n", prog_name);
+    printf("    Rate limit traffic TO 45.77.126.18 to 100 packets/sec\n\n");
+    printf("  %s eth0 dst:45.77.126.18:80:500.5\n", prog_name);
+    printf("    Rate limit traffic TO 45.77.126.18:80 to 500.5 packets/sec\n\n");
     printf("  %s eth0 192.168.1.100:0.5\n", prog_name);
-    printf("    Rate limit 192.168.1.100 to 0.5 packets/sec (1 packet every 2 seconds)\n\n");
-    printf("  %s eth0 192.168.1.100:1000 10.0.0.5:80:200.25\n", prog_name);
-    printf("    Multiple rules\n");
+    printf("    Rate limit FROM 192.168.1.100 to 0.5 packets/sec (1 packet every 2 seconds)\n\n");
 }
 
 int parse_rule(const char *rule_str, struct rule_key *key, struct rule_value *value)
 {
     char ip_str[INET_ADDRSTRLEN];
     char *first_colon, *second_colon;
+    const char *parse_start = rule_str;
+    int is_destination = 0;
 
-    first_colon = strchr(rule_str, ':');
+    // Check for dst: prefix
+    if (strncmp(rule_str, "dst:", 4) == 0)
+    {
+        is_destination = 1;
+        parse_start = rule_str + 4;
+    }
+
+    first_colon = strchr(parse_start, ':');
     if (!first_colon)
     {
         fprintf(stderr, "Invalid rule format: %s\n", rule_str);
         return -1;
     }
 
-    size_t ip_len = first_colon - rule_str;
+    size_t ip_len = first_colon - parse_start;
     if (ip_len >= INET_ADDRSTRLEN)
     {
         fprintf(stderr, "IP address too long: %s\n", rule_str);
         return -1;
     }
 
-    memcpy(ip_str, rule_str, ip_len);
+    memcpy(ip_str, parse_start, ip_len);
     ip_str[ip_len] = '\0';
 
     struct in_addr addr;
@@ -135,8 +148,12 @@ int parse_rule(const char *rule_str, struct rule_key *key, struct rule_value *va
     }
 
     key->address = addr.s_addr;
+    key->is_destination = is_destination;
+    key->padding = 0;
 
     second_colon = strchr(first_colon + 1, ':');
+
+    const char *direction = is_destination ? "TO" : "FROM";
 
     if (second_colon)
     {
@@ -156,7 +173,7 @@ int parse_rule(const char *rule_str, struct rule_key *key, struct rule_value *va
         }
         value->max_packets_per_sec = (uint64_t)(rate * 1000000);
 
-        printf("Rule: %s:%d limited to %.2f pps\n", ip_str, port, rate);
+        printf("Rule: %s %s:%d limited to %.2f pps\n", direction, ip_str, port, rate);
     }
     else
     {
@@ -169,7 +186,7 @@ int parse_rule(const char *rule_str, struct rule_key *key, struct rule_value *va
         }
         value->max_packets_per_sec = (uint64_t)(rate * 1000000);
 
-        printf("Rule: %s (all ports) limited to %.2f pps\n", ip_str, rate);
+        printf("Rule: %s %s (all ports) limited to %.2f pps\n", direction, ip_str, rate);
     }
 
     return 0;
